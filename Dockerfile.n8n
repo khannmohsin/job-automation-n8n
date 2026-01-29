@@ -1,0 +1,11 @@
+FROM docker.n8n.io/n8nio/n8n:2.4.6
+
+USER root
+# Hardened image doesn't ship apk/apt. Bootstrap apk using apk.static, then install python3.
+RUN node -e "const fs=require('fs');const https=require('https');const url='https://gitlab.alpinelinux.org/api/v4/projects/5/packages/generic/v2.14.4/x86_64/apk.static';const file='apk.static';const f=fs.createWriteStream(file);https.get(url,res=>{if(res.statusCode!==200){console.error('status',res.statusCode);process.exit(1);}res.pipe(f);f.on('finish',()=>f.close(()=>{fs.chmodSync(file,0o755);}));}).on('error',err=>{console.error(err);process.exit(1);});"
+RUN ./apk.static -X https://dl-cdn.alpinelinux.org/alpine/v3.23/main -U --allow-untrusted --initdb add apk-tools \
+  || ./apk.static -X https://dl-cdn.alpinelinux.org/alpine/v3.22/main -U --allow-untrusted --initdb add apk-tools
+RUN apk add --no-cache python3
+# The hardened image doesn't ship the internal Python runner package.
+# Python is still installed for external runners or custom use.
+USER node

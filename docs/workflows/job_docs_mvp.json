@@ -1,0 +1,1002 @@
+{
+  "name": "Job Docs MVP",
+  "nodes": [
+    {
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {
+              "mode": "everyX",
+              "unit": "hours",
+              "value": 2
+            }
+          ]
+        }
+      },
+      "id": "Cron_Every_2_Hours",
+      "name": "Cron Every 2 Hours",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [200, 260]
+    },
+    {
+      "parameters": {
+        "jsCode": "const required = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_BUCKET', 'JOBS_TABLE'];\nconst missing = required.filter((k) => !$env[k] || String($env[k]).trim() === '');\n\nif (missing.length > 0) {\n  console.log(`Job Docs MVP: missing env vars: ${missing.join(', ')}`);\n  return [];\n}\n\nreturn items;"
+      },
+      "id": "Env_Guard",
+      "name": "Env Guard",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 260]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/{{$env.JOBS_TABLE}}?select=id,user_id,company,title,location,department,posting_url,files,notes,keywords,created_at&applied=eq.false&posting_url=not.is.null&or=(files.is.null,files->>cv.is.null,files->>cover_letter.is.null)&order=created_at.desc&limit=10",
+        "responseFormat": "json",
+        "headerParametersUi": {
+          "parameter": [
+            {
+              "name": "apikey",
+              "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "Query_Jobs",
+      "name": "Query Jobs Missing Docs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [720, 260]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "Split_In_Batches",
+      "name": "Split In Batches (1)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [980, 260]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{$json.posting_url}}",
+        "responseFormat": "string",
+        "options": {
+          "timeout": 30000,
+          "followRedirect": true,
+          "fullResponse": true,
+          "ignoreResponseCode": true
+        }
+      },
+      "id": "Fetch_Posting",
+      "name": "Fetch Posting HTML",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1240, 260],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const job = $items('Split In Batches (1)', 0, 0)?.json ?? {};\nconst res = $json ?? {};\n\nconst statusCode = Number(res.statusCode ?? 0);\nconst html = typeof res.body === 'string' ? res.body : String(res.body ?? '');\nconst fetchFailed = !statusCode || statusCode >= 400 || html.trim().length === 0;\n\nconst nowIso = new Date().toISOString();\nconst baseNotes = job.notes ? String(job.notes) : '';\nconst fetchNote = fetchFailed\n  ? `[n8n] Posting fetch failed (status=${statusCode || 'unknown'}). URL: ${job.posting_url}`\n  : `[n8n] Posting fetch ok (status=${statusCode}). URL: ${job.posting_url}`;\n\nreturn [{\n  json: {\n    ...job,\n    now_iso: nowIso,\n    fetch_status: statusCode,\n    posting_html: html,\n    fetch_failed: fetchFailed,\n    notes_base: baseNotes,\n    fetch_note: fetchNote\n  }\n}];"
+      },
+      "id": "Normalize_Fetch",
+      "name": "Normalize Fetch Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1500, 260]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.fetch_failed}}",
+              "operation": "isTrue"
+            }
+          ]
+        }
+      },
+      "id": "If_Fetch_Failed",
+      "name": "If Fetch Failed",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1760, 260]
+    },
+    {
+      "parameters": {
+        "jsCode": "const nowIso = $json.now_iso ?? new Date().toISOString();\nconst baseNotes = $json.notes_base ?? ($json.notes ? String($json.notes) : '');\nconst note = `${baseNotes}\n[${nowIso}] ${$json.fetch_note}\nLimitations: Manual LinkedIn research required.`.trim();\n\nreturn [{ json: { ...$json, patched_notes: note, updated_at: nowIso } }];"
+      },
+      "id": "Build_Fetch_Fail_Patch",
+      "name": "Build Patch (Fetch Fail)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2020, 420]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/{{$env.JOBS_TABLE}}?id=eq.{{$json.id}}",
+        "responseFormat": "json",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ { notes: $json.patched_notes, updated_at: $json.updated_at } }}",
+        "headerParametersUi": {
+          "parameter": [
+            {
+              "name": "apikey",
+              "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "ignoreResponseCode": true
+        }
+      },
+      "id": "Patch_Fetch_Fail",
+      "name": "Patch Row (Fetch Fail)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2280, 420]
+    },
+    {
+      "parameters": {
+        "jsCode": "const html = $json.posting_html ?? '';\n\nconst strip = (input) => String(input)\n  .replace(/<script[\\s\\S]*?>[\\s\\S]*?<\\/script>/gi, ' ')\n  .replace(/<style[\\s\\S]*?>[\\s\\S]*?<\\/style>/gi, ' ')\n  .replace(/<[^>]+>/g, ' ')\n  .replace(/&nbsp;/gi, ' ')\n  .replace(/&amp;/gi, '&')\n  .replace(/\\s+/g, ' ')\n  .trim();\n\nconst jobText = strip(html);\nconst extractionFailed = jobText.length < 800;\n\nreturn [{\n  json: {\n    ...$json,\n    job_text: jobText,\n    extraction_failed: extractionFailed,\n    extraction_note: extractionFailed\n      ? `[n8n] Extraction failed or too short. Manual review required. URL: ${$json.posting_url}`\n      : '[n8n] Extraction OK'\n  }\n}];"
+      },
+      "id": "Extract_Text",
+      "name": "Extract Posting Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2020, 120]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.extraction_failed}}",
+              "operation": "isTrue"
+            }
+          ]
+        }
+      },
+      "id": "If_Extraction_Failed",
+      "name": "If Extraction Failed",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2280, 120]
+    },
+    {
+      "parameters": {
+        "jsCode": "const nowIso = $json.now_iso ?? new Date().toISOString();\nconst baseNotes = $json.notes_base ?? ($json.notes ? String($json.notes) : '');\nconst note = `${baseNotes}\n[${nowIso}] ${$json.extraction_note}\nLimitations: Manual LinkedIn research required.`.trim();\n\nreturn [{ json: { ...$json, patched_notes: note, updated_at: nowIso } }];"
+      },
+      "id": "Build_Extraction_Fail_Patch",
+      "name": "Build Patch (Extraction Fail)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2540, 300]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/{{$env.JOBS_TABLE}}?id=eq.{{$json.id}}",
+        "responseFormat": "json",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ { notes: $json.patched_notes, updated_at: $json.updated_at } }}",
+        "headerParametersUi": {
+          "parameter": [
+            {
+              "name": "apikey",
+              "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "ignoreResponseCode": true
+        }
+      },
+      "id": "Patch_Extraction_Fail",
+      "name": "Patch Row (Extraction Fail)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2800, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const job = $json;\nconst toWords = (value) => String(value ?? '')\n  .split(/[^A-Za-z]+/)\n  .map((s) => s.trim())\n  .filter((s) => s.length >= 3);\n\nconst company = job.company ?? 'Unknown Company';\nconst title = job.title ?? 'Unknown Title';\nconst location = job.location ?? 'Unknown Location';\nconst department = job.department ?? '';\n\nconst derivedKeywords = [...new Set([\n  ...toWords(title),\n  ...toWords(department),\n  ...toWords(location)\n].map((s) => s.toLowerCase()))];\n\nconst keywords = Array.isArray(job.keywords) && job.keywords.length > 0\n  ? job.keywords\n  : derivedKeywords;\n\nconst cvBullets = [\n  `Delivered reliable, well-documented outcomes aligned with ${company} priorities.`,\n  `Focused on the ${title} role requirements and communicated progress clearly.`,\n  `Improved team clarity by turning ambiguous requests into concrete next steps.`,\n  `Balanced speed with quality by validating assumptions and reducing rework.`\n];\n\nconst coverLetterBody = [\n  `I am excited to apply for the ${title} role at ${company} in ${location}.`,\n  `My approach emphasizes structured execution, clear communication, and consistent follow-through.`,\n  `I am especially effective at translating goals into plans, coordinating across stakeholders, and delivering measurable results.`,\n  `I would welcome the opportunity to contribute to ${company} and support the team’s priorities from day one.`\n].join(' ');\n\nreturn [{\n  json: {\n    ...job,\n    plan: {\n      keywords,\n      cv_bullets: cvBullets,\n      cover_letter_body: coverLetterBody,\n      limitations: 'Manual LinkedIn research required.',\n      additional_files_required: []\n    }\n  }\n}];"
+      },
+      "id": "AI_Stub",
+      "name": "AI Stub Plan (Deterministic)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2540, 40]
+    },
+    {
+      "parameters": {
+        "command": "=sh -lc 'mkdir -p /workspace/jobs/{{$json.id}} && cp /workspace/templates/cv.tex /workspace/jobs/{{$json.id}}/cv.template.tex && cp /workspace/templates/cover_letter.tex /workspace/jobs/{{$json.id}}/cover_letter.template.tex'"
+      },
+      "id": "Prepare_Job_Dir",
+      "name": "Prepare Job Directory",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [2800, 40]
+    },
+    {
+      "parameters": {
+        "jsCode": "const fs = require('fs');\n\nconst job = $json;\nconst company = job.company ?? 'Unknown Company';\nconst title = job.title ?? 'Unknown Title';\nconst location = job.location ?? 'Unknown Location';\n\nconst bullets = (job.plan?.cv_bullets ?? [])\n  .map((b) => `\\\\item ${b}`)\n  .join('\\n');\n\nconst coverBody = job.plan?.cover_letter_body ?? '';\n\nconst cvTemplatePath = `/workspace/jobs/${job.id}/cv.template.tex`;\nconst coverTemplatePath = `/workspace/jobs/${job.id}/cover_letter.template.tex`;\nconst cvOutPath = `/workspace/jobs/${job.id}/cv.tex`;\nconst coverOutPath = `/workspace/jobs/${job.id}/cover_letter.tex`;\n\nlet cvTex = fs.readFileSync(cvTemplatePath, 'utf8');\nlet coverTex = fs.readFileSync(coverTemplatePath, 'utf8');\n\nconst replaceAll = (input, key, value) => input.split(key).join(String(value ?? ''));\n\nfor (const [key, value] of [\n  ['{{COMPANY}}', company],\n  ['{{TITLE}}', title],\n  ['{{LOCATION}}', location],\n  ['{{BULLETS}}', bullets],\n]) {\n  cvTex = replaceAll(cvTex, key, value);\n}\n\nfor (const [key, value] of [\n  ['{{COMPANY}}', company],\n  ['{{TITLE}}', title],\n  ['{{LOCATION}}', location],\n  ['{{COVER_LETTER_BODY}}', coverBody],\n]) {\n  coverTex = replaceAll(coverTex, key, value);\n}\n\nfs.writeFileSync(cvOutPath, cvTex, 'utf8');\nfs.writeFileSync(coverOutPath, coverTex, 'utf8');\n\nreturn [{\n  json: {\n    ...job,\n    cv_tex_path: cvOutPath,\n    cover_tex_path: coverOutPath,\n    job_dir: `/workspace/jobs/${job.id}`\n  }\n}];"
+      },
+      "id": "Render_Templates",
+      "name": "Render LaTeX Files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3060, 40]
+    },
+    {
+      "parameters": {
+        "command": "=docker exec latex pdflatex -interaction=nonstopmode -output-directory /workspace/jobs/{{$json.id}} /workspace/jobs/{{$json.id}}/cv.tex"
+      },
+      "id": "Compile_CV",
+      "name": "Compile CV PDF",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [3320, -60],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "command": "=docker exec latex pdflatex -interaction=nonstopmode -output-directory /workspace/jobs/{{$json.id}} /workspace/jobs/{{$json.id}}/cover_letter.tex"
+      },
+      "id": "Compile_Cover",
+      "name": "Compile Cover Letter PDF",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [3320, 140],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const job = $items('Render LaTeX Files', 0, 0)?.json ?? $json;\n\nconst tail = (value) => {\n  const text = String(value ?? '');\n  const lines = text.split(/\\r?\\n/);\n  return lines.slice(-40).join('\\n');\n};\n\nconst cv = $items('Compile CV PDF', 0, 0)?.json ?? {};\nconst cover = $items('Compile Cover Letter PDF', 0, 0)?.json ?? {};\n\nconst cvExit = Number(cv.exitCode ?? 1);\nconst coverExit = Number(cover.exitCode ?? 1);\nconst compileOk = cvExit === 0 && coverExit === 0;\n\nconst compileNote = compileOk\n  ? '[n8n] LaTeX compilation succeeded.'\n  : [\n      `[n8n] LaTeX compilation failed. cvExit=${cvExit}, coverExit=${coverExit}`,\n      '--- CV log tail ---',\n      tail(cv.stderr || cv.stdout),\n      '--- Cover log tail ---',\n      tail(cover.stderr || cover.stdout)\n    ].join('\\n');\n\nreturn [{\n  json: {\n    ...job,\n    compile_ok: compileOk,\n    compile_note: compileNote\n  }\n}];"
+      },
+      "id": "Evaluate_Compile",
+      "name": "Evaluate Compilation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3580, 40]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.compile_ok}}",
+              "operation": "isTrue"
+            }
+          ]
+        }
+      },
+      "id": "If_Compile_OK",
+      "name": "If Compile OK",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [3840, 40]
+    },
+    {
+      "parameters": {
+        "jsCode": "const nowIso = $json.now_iso ?? new Date().toISOString();\nconst baseNotes = $json.notes_base ?? ($json.notes ? String($json.notes) : '');\nconst note = `${baseNotes}\n[${nowIso}] ${$json.compile_note}\nLimitations: Manual LinkedIn research required.`.trim();\n\nreturn [{ json: { ...$json, patched_notes: note, updated_at: nowIso } }];"
+      },
+      "id": "Build_Compile_Fail_Patch",
+      "name": "Build Patch (Compile Fail)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4100, 240]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/{{$env.JOBS_TABLE}}?id=eq.{{$json.id}}",
+        "responseFormat": "json",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ { notes: $json.patched_notes, updated_at: $json.updated_at } }}",
+        "headerParametersUi": {
+          "parameter": [
+            {
+              "name": "apikey",
+              "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "ignoreResponseCode": true
+        }
+      },
+      "id": "Patch_Compile_Fail",
+      "name": "Patch Row (Compile Fail)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [4360, 240]
+    },
+    {
+      "parameters": {
+        "filePath": "=/workspace/jobs/{{$json.id}}/cv.pdf"
+      },
+      "id": "Read_CV_PDF",
+      "name": "Read CV PDF",
+      "type": "n8n-nodes-base.readBinaryFile",
+      "typeVersion": 1,
+      "position": [4100, -80]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "={{$env.SUPABASE_URL}}/storage/v1/object/{{$env.SUPABASE_BUCKET}}/user/{{$json.user_id}}/jobs/{{$json.id}}/cv.pdf",
+        "responseFormat": "json",
+        "sendBinaryData": true,
+        "binaryPropertyName": "data",
+        "headerParametersUi": {
+          "parameter": [
+            {
+              "name": "apikey",
+              "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/pdf"
+            },
+            {
+              "name": "x-upsert",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "fullResponse": true,
+          "ignoreResponseCode": true
+        }
+      },
+      "id": "Upload_CV",
+      "name": "Upload CV PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [4360, -80],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "filePath": "=/workspace/jobs/{{$json.id}}/cover_letter.pdf"
+      },
+      "id": "Read_Cover_PDF",
+      "name": "Read Cover Letter PDF",
+      "type": "n8n-nodes-base.readBinaryFile",
+      "typeVersion": 1,
+      "position": [4620, -80]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "={{$env.SUPABASE_URL}}/storage/v1/object/{{$env.SUPABASE_BUCKET}}/user/{{$json.user_id}}/jobs/{{$json.id}}/cover_letter.pdf",
+        "responseFormat": "json",
+        "sendBinaryData": true,
+        "binaryPropertyName": "data",
+        "headerParametersUi": {
+          "parameter": [
+            {
+              "name": "apikey",
+              "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/pdf"
+            },
+            {
+              "name": "x-upsert",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "fullResponse": true,
+          "ignoreResponseCode": true
+        }
+      },
+      "id": "Upload_Cover",
+      "name": "Upload Cover Letter PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [4880, -80],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const job = $items('Evaluate Compilation', 0, 0)?.json ?? $json;\n\nconst cvRes = $items('Upload CV PDF', 0, 0)?.json ?? {};\nconst coverRes = $items('Upload Cover Letter PDF', 0, 0)?.json ?? {};\n\nconst cvStatus = Number(cvRes.statusCode ?? 0);\nconst coverStatus = Number(coverRes.statusCode ?? 0);\nconst cvOk = cvStatus >= 200 && cvStatus < 300;\nconst coverOk = coverStatus >= 200 && coverStatus < 300;\nconst uploadOk = cvOk && coverOk;\n\nconst uploadNote = uploadOk\n  ? `[n8n] Storage upload succeeded (cv=${cvStatus}, cover=${coverStatus}).`\n  : `[n8n] Storage upload failed (cv=${cvStatus || 'unknown'}, cover=${coverStatus || 'unknown'}).`;\n\nreturn [{\n  json: {\n    ...job,\n    upload_ok: uploadOk,\n    upload_note: uploadNote,\n    upload_statuses: { cv: cvStatus, cover: coverStatus }\n  }\n}];"
+      },
+      "id": "Evaluate_Upload",
+      "name": "Evaluate Upload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [5140, -80]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.upload_ok}}",
+              "operation": "isTrue"
+            }
+          ]
+        }
+      },
+      "id": "If_Upload_OK",
+      "name": "If Upload OK",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [5400, -80]
+    },
+    {
+      "parameters": {
+        "jsCode": "const nowIso = $json.now_iso ?? new Date().toISOString();\nconst baseNotes = $json.notes_base ?? ($json.notes ? String($json.notes) : '');\nconst note = `${baseNotes}\n[${nowIso}] ${$json.upload_note}\nLimitations: Manual LinkedIn research required.`.trim();\n\nreturn [{ json: { ...$json, patched_notes: note, updated_at: nowIso } }];"
+      },
+      "id": "Build_Upload_Fail_Patch",
+      "name": "Build Patch (Upload Fail)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [5660, 80]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/{{$env.JOBS_TABLE}}?id=eq.{{$json.id}}",
+        "responseFormat": "json",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ { notes: $json.patched_notes, updated_at: $json.updated_at } }}",
+        "headerParametersUi": {
+          "parameter": [
+            {
+              "name": "apikey",
+              "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "ignoreResponseCode": true
+        }
+      },
+      "id": "Patch_Upload_Fail",
+      "name": "Patch Row (Upload Fail)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [5920, 80]
+    },
+    {
+      "parameters": {
+        "jsCode": "const nowIso = $json.now_iso ?? new Date().toISOString();\nconst baseFiles = ($json.files && typeof $json.files === 'object') ? $json.files : {};\nconst userId = $json.user_id;\nconst jobId = $json.id;\n\nconst cvPath = `user/${userId}/jobs/${jobId}/cv.pdf`;\nconst coverPath = `user/${userId}/jobs/${jobId}/cover_letter.pdf`;\n\nconst patchedFiles = {\n  ...baseFiles,\n  cv: { bucket: $env.SUPABASE_BUCKET, path: cvPath, generated_at: nowIso },\n  cover_letter: { bucket: $env.SUPABASE_BUCKET, path: coverPath, generated_at: nowIso }\n};\n\nconst baseNotes = $json.notes_base ?? ($json.notes ? String($json.notes) : '');\nconst extraFiles = $json.plan?.additional_files_required ?? [];\nconst extraLine = extraFiles.length > 0\n  ? ` Additional files required: ${extraFiles.join(', ')}`\n  : '';\n\nconst note = `${baseNotes}\n[${nowIso}] [n8n] Generated CV+CL PDFs. Limitations: Manual LinkedIn research required.${extraLine}`.trim();\n\nreturn [{\n  json: {\n    ...$json,\n    patched_files: patchedFiles,\n    patched_notes: note,\n    patched_keywords: $json.plan?.keywords ?? $json.keywords ?? [],\n    updated_at: nowIso\n  }\n}];"
+      },
+      "id": "Build_Success_Patch",
+      "name": "Build Patch (Success)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [5660, -200]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/{{$env.JOBS_TABLE}}?id=eq.{{$json.id}}",
+        "responseFormat": "json",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ { files: $json.patched_files, notes: $json.patched_notes, keywords: $json.patched_keywords, updated_at: $json.updated_at } }}",
+        "headerParametersUi": {
+          "parameter": [
+            {
+              "name": "apikey",
+              "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "ignoreResponseCode": true
+        }
+      },
+      "id": "Patch_Success",
+      "name": "Patch Row (Success)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [5920, -200]
+    },
+    {
+      "parameters": {},
+      "id": "Done",
+      "name": "Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [6200, 260]
+    }
+  ],
+  "connections": {
+    "Cron Every 2 Hours": {
+      "main": [
+        [
+          {
+            "node": "Env Guard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Env Guard": {
+      "main": [
+        [
+          {
+            "node": "Query Jobs Missing Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Jobs Missing Docs": {
+      "main": [
+        [
+          {
+            "node": "Split In Batches (1)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split In Batches (1)": {
+      "main": [
+        [
+          {
+            "node": "Fetch Posting HTML",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Posting HTML": {
+      "main": [
+        [
+          {
+            "node": "Normalize Fetch Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Fetch Result": {
+      "main": [
+        [
+          {
+            "node": "If Fetch Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Fetch Failed": {
+      "main": [
+        [
+          {
+            "node": "Extract Posting Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Patch (Fetch Fail)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Patch (Fetch Fail)": {
+      "main": [
+        [
+          {
+            "node": "Patch Row (Fetch Fail)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Patch Row (Fetch Fail)": {
+      "main": [
+        [
+          {
+            "node": "Split In Batches (1)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Posting Text": {
+      "main": [
+        [
+          {
+            "node": "If Extraction Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Extraction Failed": {
+      "main": [
+        [
+          {
+            "node": "AI Stub Plan (Deterministic)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Patch (Extraction Fail)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Patch (Extraction Fail)": {
+      "main": [
+        [
+          {
+            "node": "Patch Row (Extraction Fail)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Patch Row (Extraction Fail)": {
+      "main": [
+        [
+          {
+            "node": "Split In Batches (1)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Stub Plan (Deterministic)": {
+      "main": [
+        [
+          {
+            "node": "Prepare Job Directory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Job Directory": {
+      "main": [
+        [
+          {
+            "node": "Render LaTeX Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render LaTeX Files": {
+      "main": [
+        [
+          {
+            "node": "Compile CV PDF",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Compile Cover Letter PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compile CV PDF": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Compilation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compile Cover Letter PDF": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Compilation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Compilation": {
+      "main": [
+        [
+          {
+            "node": "If Compile OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Compile OK": {
+      "main": [
+        [
+          {
+            "node": "Read CV PDF",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Patch (Compile Fail)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Patch (Compile Fail)": {
+      "main": [
+        [
+          {
+            "node": "Patch Row (Compile Fail)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Patch Row (Compile Fail)": {
+      "main": [
+        [
+          {
+            "node": "Split In Batches (1)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read CV PDF": {
+      "main": [
+        [
+          {
+            "node": "Upload CV PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload CV PDF": {
+      "main": [
+        [
+          {
+            "node": "Read Cover Letter PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Cover Letter PDF": {
+      "main": [
+        [
+          {
+            "node": "Upload Cover Letter PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Cover Letter PDF": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Upload": {
+      "main": [
+        [
+          {
+            "node": "If Upload OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Upload OK": {
+      "main": [
+        [
+          {
+            "node": "Build Patch (Success)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Patch (Upload Fail)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Patch (Upload Fail)": {
+      "main": [
+        [
+          {
+            "node": "Patch Row (Upload Fail)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Patch Row (Upload Fail)": {
+      "main": [
+        [
+          {
+            "node": "Split In Batches (1)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Patch (Success)": {
+      "main": [
+        [
+          {
+            "node": "Patch Row (Success)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Patch Row (Success)": {
+      "main": [
+        [
+          {
+            "node": "Split In Batches (1)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {},
+  "tags": []
+}

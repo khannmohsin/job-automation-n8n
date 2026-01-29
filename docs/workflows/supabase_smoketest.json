@@ -1,0 +1,152 @@
+{
+  "name": "Supabase Smoke Test",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "Manual_Trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/{{$env.JOBS_TABLE}}?select=id,company,title,posting_url,files,notes&order=created_at.desc&limit=5",
+        "responseFormat": "json",
+        "headerParametersUi": {
+          "parameter": [
+            {
+              "name": "apikey",
+              "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "Supabase_GET_Latest5",
+      "name": "Supabase GET Latest 5",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = items.map((i) => i.json);\n\nif (rows.length === 0) {\n  console.log('Supabase smoke test: no rows returned.');\n  return [];\n}\n\nconst latest = rows[0];\nconst nowIso = new Date().toISOString();\nconst newNoteSuffix = `\\n[n8n smoke test] connected at ${nowIso}`;\nconst existingNotes = latest.notes ? String(latest.notes) : '';\nconst patchedNotes = `${existingNotes}${newNoteSuffix}`;\n\nreturn [{\n  json: {\n    job_id: latest.id,\n    now_iso: nowIso,\n    new_note_suffix: newNoteSuffix,\n    patched_notes: patchedNotes,\n    latest_row_preview: {\n      id: latest.id,\n      company: latest.company,\n      title: latest.title,\n      posting_url: latest.posting_url,\n      files: latest.files\n    }\n  }\n}];"
+      },
+      "id": "Pick_First_Row_And_Build_Patch",
+      "name": "Pick First Row + Build Patch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [740, 300]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/{{$env.JOBS_TABLE}}?id=eq.{{$json.job_id}}",
+        "responseFormat": "json",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ { notes: $json.patched_notes, updated_at: $json.now_iso } }}",
+        "headerParametersUi": {
+          "parameter": [
+            {
+              "name": "apikey",
+              "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "ignoreResponseCode": true
+        }
+      },
+      "id": "Supabase_PATCH_Notes",
+      "name": "Supabase PATCH Notes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1020, 300]
+    },
+    {
+      "parameters": {},
+      "id": "Success",
+      "name": "Success",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1280, 300]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Supabase GET Latest 5",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase GET Latest 5": {
+      "main": [
+        [
+          {
+            "node": "Pick First Row + Build Patch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick First Row + Build Patch": {
+      "main": [
+        [
+          {
+            "node": "Supabase PATCH Notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase PATCH Notes": {
+      "main": [
+        [
+          {
+            "node": "Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {},
+  "tags": []
+}
